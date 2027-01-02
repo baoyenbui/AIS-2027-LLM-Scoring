@@ -1,41 +1,45 @@
-"""Compare Vietnamese and Italian question/answer structures in the MKQA subset.
+"""Compare Vietnamese and Italian structures in the prepared MKQA CSV.
 
-Run from the repository root:
+Run after:
+    python src/data/audit_mkqa.py
     python src/data/compare_mkqa_languages.py
 
-This is a structural audit. It does not judge translation quality or answer correctness.
+This is a structural audit, not a translation-quality or semantic-equivalence test.
 """
-
 from __future__ import annotations
 
+import csv
 import json
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-INPUT_FILE = ROOT / "data" / "processed" / "mkqa_vi_it.jsonl"
+INPUT_FILE = ROOT / "data" / "processed" / "mkqa_vi_it.csv"
 OUTPUT_FILE = ROOT / "results" / "tables" / "mkqa_vi_it_comparison.json"
 
 
-def answer_types(answers: Any) -> set[str]:
-    if not isinstance(answers, list):
-        return set()
+def parse_answers(value: str) -> list[Any]:
+    parsed = json.loads(value)
+    if not isinstance(parsed, list):
+        raise ValueError("Answer cell must contain a JSON list.")
+    return parsed
+
+
+def answer_types(values: list[Any]) -> set[str]:
     return {
         str(item.get("type", "missing_type"))
-        for item in answers
-        if isinstance(item, dict)
+        for item in values if isinstance(item, dict)
     }
 
 
-def answer_object_keys(answers: Any) -> Counter:
-    counts: Counter = Counter()
-    if isinstance(answers, list):
-        for item in answers:
-            if isinstance(item, dict):
-                counts[", ".join(sorted(item.keys()))] += 1
-            else:
-                counts["<non-dictionary answer>"] += 1
+def answer_keys(values: list[Any]) -> Counter:
+    counts = Counter()
+    for item in values:
+        if isinstance(item, dict):
+            counts[", ".join(sorted(item.keys()))] += 1
+        else:
+            counts["<non-dictionary answer>"] += 1
     return counts
 
 
@@ -45,151 +49,90 @@ def main() -> None:
             f"Cannot find {INPUT_FILE}. Run src/data/audit_mkqa.py first."
         )
 
-    total = 0
-    exact_same_question = 0
-    different_question = 0
-    empty_question = 0
-    answer_type_pair_counts: Counter = Counter()
-    type_mismatch_examples: list[dict[str, Any]] = []
-    answer_length_counts = {"vi": Counter(), "it": Counter()}
-    answer_key_counts = {"vi": Counter(), "it": Counter()}
-    records_with_no_type = 0
-    unanswerable_vi = 0
-    unanswerable_it = 0
-    unanswerable_both = 0
-    samples: list[dict[str, Any]] = []
+    total = exact_same = different = empty = no_type = 0
+    type_pairs: Counter = Counter()
+    lengths = {"vi": Counter(), "it": Counter()}
+    key_patterns = {"vi": Counter(), "it": Counter()}
+    mismatch_examples: list[dict[str, Any]] = []
+    unanswerable = {"vi": 0, "it": 0, "both": 0}
 
-    with INPUT_FILE.open("r", encoding="utf-8") as file:
-        for line in file:
-            if not line.strip():
-                continue
-            record = json.loads(line)
+    with INPUT_FILE.open("r", encoding="utf-8-sig", newline="") as handle:
+        for record in csv.DictReader(handle):
             total += 1
-
-            q_vi = record.get("query_vi")
-            q_it = record.get("query_it")
-            if not (isinstance(q_vi, str) and q_vi.strip()
-                    and isinstance(q_it, str) and q_it.strip()):
-                empty_question += 1
+            q_vi, q_it = record["query_vi"], record["query_it"]
+            if not q_vi.strip() or not q_it.strip():
+                empty += 1
             elif q_vi.strip() == q_it.strip():
-                exact_same_question += 1
+                exact_same += 1
             else:
-                different_question += 1
+                different += 1
 
-            a_vi = record.get("answers_vi", [])
-            a_it = record.get("answers_it", [])
-            answer_length_counts["vi"][len(a_vi) if isinstance(a_vi, list) else -1] += 1
-            answer_length_counts["it"][len(a_it) if isinstance(a_it, list) else -1] += 1
-            answer_key_counts["vi"].update(answer_object_keys(a_vi))
-            answer_key_counts["it"].update(answer_object_keys(a_it))
-
-            types_vi = answer_types(a_vi)
-            types_it = answer_types(a_it)
+            a_vi, a_it = parse_answers(record["answers_vi"]), parse_answers(record["answers_it"])
+            lengths["vi"][len(a_vi)] += 1
+            lengths["it"][len(a_it)] += 1
+            key_patterns["vi"].update(answer_keys(a_vi))
+            key_patterns["it"].update(answer_keys(a_it))
+            types_vi, types_it = answer_types(a_vi), answer_types(a_it)
             if not types_vi or not types_it:
-                records_with_no_type += 1
-
-            pair_label = (
+                no_type += 1
+            type_pairs[(
                 " | ".join(sorted(types_vi)) or "<no type>",
                 " | ".join(sorted(types_it)) or "<no type>",
-            )
-            answer_type_pair_counts[pair_label] += 1
+            )] += 1
 
-            vi_unanswerable = "unanswerable" in types_vi
-            it_unanswerable = "unanswerable" in types_it
-            unanswerable_vi += int(vi_unanswerable)
-            unanswerable_it += int(it_unanswerable)
-            unanswerable_both += int(vi_unanswerable and it_unanswerable)
-
-            if types_vi != types_it:
-                if len(type_mismatch_examples) < 25:
-                    type_mismatch_examples.append({
-                        "example_id": record.get("example_id"),
-                        "vi_types": sorted(types_vi),
-                        "it_types": sorted(types_it),
-                        "query_vi": q_vi,
-                        "query_it": q_it,
-                    })
-
-            if len(samples) < 5:
-                samples.append({
-                    "example_id": record.get("example_id"),
+            vi_un = "unanswerable" in types_vi
+            it_un = "unanswerable" in types_it
+            unanswerable["vi"] += int(vi_un)
+            unanswerable["it"] += int(it_un)
+            unanswerable["both"] += int(vi_un and it_un)
+            if types_vi != types_it and len(mismatch_examples) < 25:
+                mismatch_examples.append({
+                    "example_id": record["example_id"],
+                    "vi_types": sorted(types_vi),
+                    "it_types": sorted(types_it),
                     "query_vi": q_vi,
                     "query_it": q_it,
-                    "answers_vi": a_vi,
-                    "answers_it": a_it,
                 })
 
+    mismatch_count = sum(
+        count for (vi, it), count in type_pairs.items() if vi != it
+    )
     report = {
         "total_records": total,
         "question_text": {
-            "exactly_equal_after_strip": exact_same_question,
-            "different_texts": different_question,
-            "missing_or_empty": empty_question,
-            "note": "Different text is expected for translated questions; this is not a translation-quality metric.",
+            "exactly_equal_after_strip": exact_same,
+            "different_texts": different,
+            "missing_or_empty": empty,
+            "note": "Different language strings are expected and do not measure translation quality.",
         },
         "answer_list_length_distribution": {
             lang: {str(k): v for k, v in sorted(counts.items())}
-            for lang, counts in answer_length_counts.items()
+            for lang, counts in lengths.items()
         },
         "answer_object_key_patterns": {
-            lang: dict(counts) for lang, counts in answer_key_counts.items()
+            lang: dict(counts) for lang, counts in key_patterns.items()
         },
         "record_level_answer_type_pairs": [
-            {
-                "vi_types": vi,
-                "it_types": it,
-                "record_count": count,
-            }
-            for (vi, it), count in answer_type_pair_counts.most_common()
+            {"vi_types": vi, "it_types": it, "record_count": count}
+            for (vi, it), count in type_pairs.most_common()
         ],
-        "records_with_no_answer_type_in_one_or_both_languages": records_with_no_type,
-        "records_with_unanswerable_type": {
-            "vi": unanswerable_vi,
-            "it": unanswerable_it,
-            "both": unanswerable_both,
-        },
-        "answer_type_mismatch_count": sum(
-            count for (vi, it), count in answer_type_pair_counts.items() if vi != it
-        ),
-        "answer_type_mismatch_examples_first_25": type_mismatch_examples,
-        "sample_records_first_5": samples,
+        "records_with_no_answer_type": no_type,
+        "records_with_unanswerable_type": unanswerable,
+        "answer_type_mismatch_count": mismatch_count,
+        "answer_type_mismatch_examples_first_25": mismatch_examples,
         "interpretation_notes": [
-            "Answer type comparison is performed at record level using the set of types present in each language's answer list.",
-            "A type mismatch is a review flag, not automatically a dataset error.",
-            "Question strings are not expected to be identical across Vietnamese and Italian.",
+            "Answer-type mismatch is a review flag, not an automatic exclusion criterion.",
             "This report does not establish semantic equivalence or translation quality.",
         ],
     }
-
     OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_FILE.write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-
-    print("=" * 68)
-    print("MKQA | Vietnamese-Italian Structural Comparison")
-    print("=" * 68)
-    print(f"Total records: {total:,}")
-    print("\nQuestion text:")
-    print(f"  Exactly equal:       {exact_same_question:,}")
-    print(f"  Different texts:     {different_question:,}")
-    print(f"  Missing/empty:       {empty_question:,}")
-    print("\nAnswer type comparison:")
-    print(f"  Records with type mismatch: {report['answer_type_mismatch_count']:,}")
-    print(f"  Records with no type:        {records_with_no_type:,}")
-    print("\nUnanswerable records:")
-    print(f"  Vietnamese: {unanswerable_vi:,}")
-    print(f"  Italian:    {unanswerable_it:,}")
-    print(f"  Both:       {unanswerable_both:,}")
-    print("\nMost common record-level answer type pairs:")
-    for item in report["record_level_answer_type_pairs"][:10]:
-        print(
-            f"  VI [{item['vi_types']}] / IT [{item['it_types']}]: "
-            f"{item['record_count']:,}"
-        )
-    print(f"\nDetailed report saved to: {OUTPUT_FILE}")
-    print("Review flagged examples manually; mismatches are not automatically errors.")
+    print(f"CSV records: {total:,}")
+    print(f"Answer-type mismatches (retained): {mismatch_count:,}")
+    print(f"Comparison report: {OUTPUT_FILE}")
 
 
 if __name__ == "__main__":
