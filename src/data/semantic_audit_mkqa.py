@@ -40,7 +40,7 @@ def parse_answers(value: str, example_id: str, lang: str) -> list[Any]:
 
 def norm(value: Any) -> str:
     text = unicodedata.normalize("NFKC", str(value or "")).casefold().strip()
-    return re.sub(r"\\s+", " ", text)
+    return re.sub(r"\s+", " ", text)
 
 
 def answer_fields(items: list[Any]) -> dict[str, Any]:
