@@ -1,18 +1,30 @@
 # AIS 2027 – LLM Scoring
 
-Research codebase for **Paper A: LLM Scoring**.
+Research codebase for **Paper A: Cross-Lingual Consistency in LLM-Based Answer Evaluation**.
 
 ## Research focus
 
-This project investigates the cross-lingual consistency of LLM-based answer scoring, using Vietnamese and Italian data from M3Exam.
+This project investigates whether LLMs evaluate semantically equivalent answers consistently across Vietnamese and Italian.
 
-### Research questions
+### Research questions (working version)
 
-1. Do LLM-based scoring approaches evaluate semantically equivalent answers consistently across Vietnamese and Italian?
-2. Are there systematic differences in scoring behaviour between the two languages?
-3. What factors contribute to scoring disagreements?
+1. Do LLMs assign consistent scores to semantically equivalent answers in Vietnamese and Italian?
+2. How does the language of a question and answer affect LLM-based evaluation?
+3. Which linguistic and answer-related factors contribute to cross-lingual scoring disagreements?
 
-The experimental design will distinguish language-related effects from differences in questions, answers, models, and reference annotations. Score differences alone will not be treated as evidence of bias.
+The experimental design must distinguish language-related effects from differences in questions, answers, models, and reference annotations. Score differences alone will not be treated as evidence of language bias.
+
+## Candidate dataset
+
+**MKQA** is the current candidate source. The planned working dataset is a Vietnamese–Italian bilingual subset aligned by the original question identifier.
+
+- Original benchmark: [MKQA](https://github.com/apple/mlqa)
+- Dataset card: [MKQA on Hugging Face](https://huggingface.co/datasets/apple/mkqa)
+- Planned languages: Vietnamese (`vi`) and Italian (`it`)
+- Planned unit: one bilingual pair per original question ID
+- Dataset choice and final usable sample size remain subject to a data audit.
+
+The project will preserve source identifiers and reference-answer fields. The team must validate language coverage, alignment, missing values, answer availability, translation quality, and licensing before treating the subset as research-ready.
 
 ## Repository structure
 
@@ -28,12 +40,6 @@ results/tables/       Generated result tables
 results/figures/      Generated figures
 tests/                Pipeline and component tests
 ```
-
-## Dataset
-
-The project uses [M3Exam](https://github.com/DAMO-NLP-SG/M3Exam). See [data/README.md](data/README.md) for access and local organisation notes.
-
-Do not commit raw datasets, credentials, API keys, or other restricted material. Check the dataset licence and redistribution terms before sharing any data or derived files.
 
 ## Setup
 
@@ -55,6 +61,10 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
+## Data policy
+
+Do not commit raw datasets, credentials, API keys, or restricted material. Check the dataset licence and redistribution terms before sharing source data or derived files. Keep raw, interim, and processed data locally; commit code, documentation, and non-sensitive metadata only.
+
 ## Experiments
 
 Experiment-specific configurations belong in `experiments/configs/`. Keep model names, prompts, scoring rubrics, random seeds, and evaluation settings explicit so results can be reproduced.
@@ -65,9 +75,9 @@ Store generated tables and figures under `results/`. Avoid committing large inte
 
 - Use focused branches for substantial changes; avoid committing experimental work directly to `main`.
 - Write clear commit messages describing the change.
-- Open a pull request or review the diff together before merging changes that affect the scoring or evaluation pipeline.
+- Review changes affecting data processing, scoring, or evaluation before merging.
 - Record important experiment settings and decisions alongside the corresponding results.
 
 ## Current status
 
-Research questions, scoring rubric, reference-standard design, and the final experimental protocol are to be validated by the research team before the main experiments.
+The MKQA Vietnamese–Italian subset is a **candidate**, not yet a finalized dataset. The data audit, scoring rubric, reference-standard design, and experimental protocol must be validated before the main experiments.
