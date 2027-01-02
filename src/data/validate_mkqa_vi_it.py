@@ -1,21 +1,20 @@
-"""Run a terminal-only semantic-risk screening of the clean VI-IT MKQA CSV.
+"""Conservative, terminal-only quality gate for the Vietnamese-Italian MKQA input.
 
 Run from the repository root:
     python src/data/validate_mkqa_vi_it.py
 
-Reads:
-    data/processed/mkqa_vi_it_clean.csv
+Reads data/processed/mkqa_vi_it_clean.csv.
+Does not edit the CSV, call an LLM, or create any files.
 
-This script does not edit the dataset and does not create output files.
-Its checks are heuristic screening signals, not proof of translation errors.
-Human review is required before excluding or correcting any record.
+This is a high-precision text-integrity screen, not semantic translation
+validation. A bilingual reviewer must decide whether a flagged item is usable.
 """
 from __future__ import annotations
 
 import re
 import sys
 import unicodedata
-from collections import Counter
+from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
@@ -26,85 +25,93 @@ EXPECTED_COLUMNS = [
     "example_id", "query_vi", "query_it",
     "answer_vi", "answer_it", "answer_type",
 ]
+MAX_EXAMPLES_PER_CATEGORY = 8
 SAMPLE_PER_TYPE = 2
-MAX_EXAMPLES_PER_FLAG = 5
 
-# These are deliberately conservative indicators. They identify text worth
-# reviewing; they must never be treated as automatic exclusion rules.
-SUSPICIOUS_PATTERNS = {
+# Only high-confidence surface anomalies are flagged. Generic words such as
+# "none", "todo", "il", and "chi" are intentionally excluded: they occur in
+# legitimate titles and ordinary language.
+TEXT_INTEGRITY_PATTERNS = {
     "replacement_character": re.compile(r"\uFFFD"),
     "html_entity": re.compile(r"&(?:amp|quot|apos|lt|gt|nbsp);", re.I),
-    "translation_placeholder": re.compile(
-        r"\b(?:translation missing|untranslated|todo|tbd|null|none)\b", re.I
+    "translation_or_template_note": re.compile(
+        r"\b(?:translation missing|untranslated|not translated|"
+        r"translation unavailable|insert translation|TBD)\b", re.I
     ),
-    "mixed_language_unit": re.compile(r"ti[eê]ng\s+đ[oồ]ng\s+h[oồ]"),
+    "editorial_meta_text": re.compile(
+        r"\b(?:remains unchanged|left unchanged|translation is unchanged)\b", re.I
+    ),
+    "obvious_vietnamese_unit_corruption": re.compile(
+        r"ti[eê]ng\s+đ[oồ]ng\s+h[oồ]", re.I
+    ),
 }
-VI_MARKERS = re.compile(
-    r"\b(?:của|là|và|bao nhiêu|khi nào|ở đâu|ai|được|nào|có|không)\b", re.I
-)
-IT_MARKERS = re.compile(
-    r"\b(?:quando|dove|chi|quale|quali|quanto|quanta|degli|della|delle|"
-    r"sono|essere|stato|stata|che|il|lo|gli|una|uno)\b", re.I
-)
+
+# A deliberately narrow list of obvious malformed query strings. These are
+# candidates for review, not automatic exclusions.
+KNOWN_GIBBERISH = {
+    "aasdfasd",
+    "asdf",
+    "asdfasdf",
+    "qwerty",
+    "lorem ipsum",
+}
 
 
-def normalize(text: str) -> str:
-    text = unicodedata.normalize("NFKC", str(text)).casefold()
+def norm(value: object) -> str:
+    text = unicodedata.normalize("NFKC", str(value)).casefold()
     return re.sub(r"\s+", " ", text).strip()
 
 
-def word_count(text: str) -> int:
-    return len(re.findall(r"\w+", str(text), flags=re.UNICODE))
+def add(flags: dict[str, list[int]], label: str, idx: int) -> None:
+    flags[label].append(idx)
 
 
-def add_flag(flags: dict[str, list[int]], name: str, index: int) -> None:
-    flags.setdefault(name, []).append(index)
+def inspect(df: pd.DataFrame) -> dict[str, list[int]]:
+    flags: dict[str, list[int]] = defaultdict(list)
 
-
-def inspect_dataset(df: pd.DataFrame) -> dict[str, list[int]]:
-    flags: dict[str, list[int]] = {}
     for idx, row in df.iterrows():
-        vi_q, it_q = str(row["query_vi"]), str(row["query_it"])
-        vi_a, it_a = str(row["answer_vi"]), str(row["answer_it"])
+        fields = {
+            "query_vi": row["query_vi"],
+            "query_it": row["query_it"],
+            "answer_vi": row["answer_vi"],
+            "answer_it": row["answer_it"],
+        }
 
-        # Obvious text-integrity and likely copy/translation contamination.
-        for field, value in (
-            ("query_vi", vi_q), ("query_it", it_q),
-            ("answer_vi", vi_a), ("answer_it", it_a),
-        ):
-            for label, pattern in SUSPICIOUS_PATTERNS.items():
+        for field, raw_value in fields.items():
+            value = str(raw_value)
+            cleaned = norm(value)
+
+            for label, pattern in TEXT_INTEGRITY_PATTERNS.items():
                 if pattern.search(value):
-                    add_flag(flags, f"{label}:{field}", idx)
+                    add(flags, f"{label}:{field}", idx)
 
-        if VI_MARKERS.search(it_q) or VI_MARKERS.search(it_a):
-            add_flag(flags, "possible_vietnamese_in_italian", idx)
-        if IT_MARKERS.search(vi_q) or IT_MARKERS.search(vi_a):
-            add_flag(flags, "possible_italian_in_vietnamese", idx)
+            if field.startswith("query_"):
+                if cleaned in KNOWN_GIBBERISH:
+                    add(flags, f"malformed_query:{field}", idx)
+                # Catch near-empty questions without treating short factual
+                # answers (e.g. "Rome", "yes", "1875") as malformed.
+                tokens = re.findall(r"[\wÀ-ỹ]+", cleaned, flags=re.UNICODE)
+                if len(tokens) < 2:
+                    add(flags, f"very_short_query:{field}", idx)
 
-        vi_len, it_len = word_count(vi_q), word_count(it_q)
-        if min(vi_len, it_len) > 0:
-            ratio = max(vi_len, it_len) / min(vi_len, it_len)
-            if ratio >= 3.0 and abs(vi_len - it_len) >= 8:
-                add_flag(flags, "large_question_length_difference", idx)
+        # Large length imbalance is only a weak review cue. It is kept
+        # separate from text-integrity anomalies and never means exclusion.
+        vi_words = re.findall(r"\w+", str(row["query_vi"]), flags=re.UNICODE)
+        it_words = re.findall(r"\w+", str(row["query_it"]), flags=re.UNICODE)
+        if min(len(vi_words), len(it_words)) > 0:
+            ratio = max(len(vi_words), len(it_words)) / min(len(vi_words), len(it_words))
+            if ratio >= 3.0 and abs(len(vi_words) - len(it_words)) >= 8:
+                add(flags, "query_length_imbalance_review_only", idx)
 
-        # A different flattened alias list is not necessarily an error.
-        vi_answers = {normalize(x) for x in str(vi_a).split(" / ") if normalize(x)}
-        it_answers = {normalize(x) for x in str(it_a).split(" / ") if normalize(x)}
-        if len(vi_answers) != len(it_answers):
-            add_flag(flags, "different_alias_count", idx)
-
-        # Same literal answer in both languages can be valid (names, numbers,
-        # yes/no in this source); this is reported for review, not flagged.
-
-    return flags
+    return dict(flags)
 
 
-def print_record(row: pd.Series) -> None:
+def show_record(row: pd.Series) -> None:
     print(f"ID: {row['example_id']} | TYPE: {row['answer_type']}")
-    print(f"  Q[VI]: {row['query_vi']}")
-    print(f"  Q[IT]: {row['query_it']}")
-    print(f"  A[VI]: {row['answer_vi']}")
-    print(f"  A[IT]: {row['answer_it']}")
+    print(f"  VI Q: {row['query_vi']}")
+    print(f"  IT Q: {row['query_it']}")
+    print(f"  VI A: {row['answer_vi']}")
+    print(f"  IT A: {row['answer_it']}")
 
 
 def main() -> int:
@@ -115,58 +122,75 @@ def main() -> int:
 
     df = pd.read_csv(INPUT_FILE, dtype=str, keep_default_na=False)
     if list(df.columns) != EXPECTED_COLUMNS:
-        print("ERROR: Unexpected CSV schema.", file=sys.stderr)
+        print("ERROR: CSV schema does not match the expected six-column input.", file=sys.stderr)
         print(f"Expected: {EXPECTED_COLUMNS}", file=sys.stderr)
         print(f"Found:    {list(df.columns)}", file=sys.stderr)
         return 1
+    if df.empty:
+        print("ERROR: Dataset is empty.", file=sys.stderr)
+        return 1
 
-    print("=" * 78)
-    print("PHASE 2 | MKQA VI-IT SEMANTIC-RISK SCREENING")
-    print("=" * 78)
-    print(f"Dataset: {INPUT_FILE.relative_to(ROOT)}")
-    print(f"Shape:   {len(df):,} records × {len(df.columns)} columns")
+    print("=" * 76)
+    print("MKQA VI-IT | FINAL INPUT QUALITY SCREEN")
+    print("=" * 76)
+    print(f"Records: {len(df):,}")
+    print(f"Columns: {len(df.columns)} (schema verified)")
+    print(f"Unique IDs: {df['example_id'].nunique():,}")
+    print(f"Duplicate IDs: {df['example_id'].duplicated().sum():,}")
     print("\nANSWER-TYPE DISTRIBUTION")
-    counts = df["answer_type"].value_counts()
-    for kind, count in counts.items():
-        print(f"{kind:<22} {count:>7,} ({count / len(df):6.2%})")
+    for kind, count in df["answer_type"].value_counts().sort_index().items():
+        print(f"{kind:<22} {count:>6,} ({count / len(df):6.2%})")
 
-    flags = inspect_dataset(df)
-    total_flagged_rows = len(set(i for rows in flags.values() for i in rows))
-    print("\nHEURISTIC SCREENING SUMMARY")
-    print(f"Records with >=1 screening signal: {total_flagged_rows:,} / {len(df):,}")
-    print("Signals are review suggestions, NOT confirmed errors or exclusion decisions.")
-    if not flags:
-        print("No configured screening signals detected.")
+    flags = inspect(df)
+    flagged_indices = sorted({idx for indices in flags.values() for idx in indices})
+    integrity_labels = [name for name in flags if not name.startswith("query_length_imbalance")]
+    integrity_indices = sorted({idx for name in integrity_labels for idx in flags[name]})
+    weak_indices = sorted(set(flags.get("query_length_imbalance_review_only", [])))
+
+    print("\nQUALITY SCREEN")
+    print(f"Records with any surface-level signal: {len(flagged_indices):,} ({len(flagged_indices) / len(df):.2%})")
+    print(f"Records with text-integrity signals:   {len(integrity_indices):,} ({len(integrity_indices) / len(df):.2%})")
+    print(f"Records with length-imbalance cue only: {len(set(weak_indices) - set(integrity_indices)):,}")
+    print("Counts overlap. Signals are not confirmed translation errors.")
+    if flags:
+        for label, indices in sorted(flags.items(), key=lambda item: (-len(item[1]), item[0])):
+            print(f"  {label:<48} {len(indices):>5,}")
     else:
-        for name, indices in sorted(flags.items(), key=lambda item: (-len(item[1]), item[0])):
-            print(f"{name:<48} {len(indices):>6,}")
+        print("  No configured surface-level signals detected.")
 
-    print("\nREVIEW EXAMPLES (up to 5 per signal)")
-    if not flags:
-        print("None.")
-    for name, indices in sorted(flags.items(), key=lambda item: (-len(item[1]), item[0])):
-        print(f"\n--- {name} | showing {min(len(indices), MAX_EXAMPLES_PER_FLAG)} of {len(indices)} ---")
-        for idx in indices[:MAX_EXAMPLES_PER_FLAG]:
-            print_record(df.loc[idx])
+    print("\nRECORDS REQUIRING HUMAN REVIEW")
+    if not flagged_indices:
+        print("No records flagged by this conservative screen.")
+    else:
+        shown = set()
+        for label, indices in sorted(flags.items(), key=lambda item: (-len(item[1]), item[0])):
+            remaining = [idx for idx in indices if idx not in shown]
+            if not remaining:
+                continue
+            print(f"\n[{label}]")
+            for idx in remaining[:MAX_EXAMPLES_PER_CATEGORY]:
+                show_record(df.loc[idx])
+                shown.add(idx)
 
-    print("\nSTRATIFIED EXAMPLES (2 per answer type)")
-    sample = (
+    print("\nSMALL STRATIFIED SPOT-CHECK (2 records per answer type)")
+    for _, row in (
         df.groupby("answer_type", group_keys=False)
           .sample(n=min(SAMPLE_PER_TYPE, int(df["answer_type"].value_counts().min())),
-                  random_state=42)
+                  random_state=2027)
           .sort_values(["answer_type", "example_id"])
-    )
-    for _, row in sample.iterrows():
-        print("\n" + "-" * 78)
-        print_record(row)
+          .iterrows()
+    ):
+        print()
+        show_record(row)
 
-    print("\nINTERPRETATION")
-    print("- Heuristic flags do not establish that a translation or answer is wrong.")
-    print("- Alias-count differences are not automatically errors.")
-    print("- Identical VI/IT answers can be valid for names, numbers, and binary labels.")
-    print("- This script does not call an LLM, modify the CSV, or create any files.")
-    print("- Human bilingual review is required before changing dataset membership.")
-    print("\nPHASE 2 SCREENING: COMPLETED")
+    print("\nINPUT DECISION")
+    print("KEEP AS SOURCE POOL: YES.")
+    print("APPROVE ALL ROWS AS FINAL EXPERIMENTAL INPUT: NOT YET.")
+    print("Reason: automated checks cannot establish VI-IT semantic equivalence.")
+    print("Before benchmark construction, bilingual reviewers must verify the")
+    print("question meaning, answer meaning, answer scope, and answer-type fit.")
+    print("Do not delete records based on alias-count differences or these flags.")
+    print("This script does not modify the CSV or create additional files.")
     return 0
 
 
