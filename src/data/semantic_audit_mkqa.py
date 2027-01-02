@@ -108,7 +108,11 @@ def main() -> None:
                 flags.append("unanswerable_status_mismatch")
             if avi["malformed"] or ait["malformed"]:
                 flags.append("non_dictionary_answer_object")
-            if not avi["texts"] or not ait["texts"]:
+            # Unanswerable objects are valid labels and normally have no text.
+            # Only flag missing text when a language contains an answerable type.
+            vi_requires_text = any(t != "unanswerable" for t in avi["types"])
+            it_requires_text = any(t != "unanswerable" for t in ait["types"])
+            if (vi_requires_text and not avi["texts"]) or (it_requires_text and not ait["texts"]):
                 flags.append("missing_readable_answer_text")
 
             # Entity identifiers are strong alignment evidence when present.
