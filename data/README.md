@@ -1,55 +1,52 @@
 # Dataset documentation
 
-## Current candidate: MKQA
+## Current candidate: MKQA Vietnamese-Italian subset
 
-The current candidate source is [MKQA](https://github.com/apple-aiml-research/ml-mkqa), a multilingual question-answering benchmark. The intended working subset contains the Vietnamese (`vi`) and Italian (`it`) versions of the same original questions.
+Source: [Apple MKQA repository](https://github.com/apple-aiml-research/ml-mkqa)  
+Dataset card: [MKQA on Hugging Face](https://huggingface.co/datasets/apple/mkqa)
 
-Dataset card: [MKQA on Hugging Face](https://huggingface.co/datasets/apple/mkqa).
+The preparation script extracts the Vietnamese (`vi`) and Italian (`it`) question and answer fields and writes one CSV row per original `example_id`.
 
-**Important:** this is a planned extraction, not a confirmed clean dataset. Do not assume all 10,000 question IDs have complete, directly comparable Vietnamese and Italian records. Establish the final sample size through the audit.
+## Generate the team working CSV
 
-## Intended local organisation
+From the repository root:
 
-Keep downloaded source files out of Git. A suggested local layout is:
-
-```text
-data/
-├── raw/         # Original downloaded MKQA files
-├── interim/     # Language-filtered and aligned working files
-└── processed/   # Validated bilingual subset for experiments
+```bash
+python src/data/audit_mkqa.py
 ```
 
-These directories should remain ignored by Git.
+Main output:
 
-## Data audit checklist
+`data/processed/mkqa_vi_it.csv`
 
-1. Record the exact dataset release/configuration, source URL, and download date.
-2. Inspect the licence and terms governing use, modification, and redistribution.
-3. Identify the original question ID and confirm the Vietnamese and Italian records can be paired.
-4. Check missing questions, missing answers, answer types, and duplicate IDs.
-5. Preserve the original question and answer text; store any normalised text separately.
-6. Validate a sample of Vietnamese–Italian question pairs for semantic equivalence.
-7. Inspect reference-answer structure and determine which answer types can be evaluated reliably.
-8. Report counts at each filtering stage and document all exclusions.
-9. Save a data manifest with source filenames, checksums, and processing parameters where practical.
+Columns:
 
-## Proposed processed schema
-
-The final schema will be confirmed after inspecting the actual MKQA files. A working target is:
-
-| Field | Description |
+| Column | Description |
 |---|---|
-| `example_id` | Original benchmark question identifier |
-| `question_vi` | Vietnamese question |
-| `question_it` | Italian question |
-| `answers_vi` | Original Vietnamese reference-answer structure |
-| `answers_it` | Original Italian reference-answer structure |
-| `answer_type` | Original answer type, if available |
-| `has_answer` | Answerability indicator, if available |
-| `source_metadata` | Relevant source metadata |
+| `example_id` | Original MKQA question identifier |
+| `query_vi` | Vietnamese question |
+| `query_it` | Italian question |
+| `answers_vi` | Vietnamese reference-answer list, serialized as a JSON string |
+| `answers_it` | Italian reference-answer list, serialized as a JSON string |
 
-Do not flatten or discard the original answer structure until its schema has been inspected.
+The answer columns preserve the complete original answer objects, including aliases and metadata. In Python, load them with `json.loads(cell)`.
 
-## Data handling
+The CSV is written as UTF-8 with BOM (`utf-8-sig`) for spreadsheet compatibility.
 
-Do not upload the original dataset or derived data to this repository unless the licence and permissions clearly allow redistribution. Keep raw and processed data local and commit only code, documentation, and permitted metadata.
+## Validation
+
+Run:
+
+```bash
+python src/data/compare_mkqa_languages.py
+```
+
+This writes `results/tables/mkqa_vi_it_comparison.json`. Answer-type mismatches are reported for review but are not automatically removed from the CSV.
+
+The preparation script retains records with a unique ID, non-empty questions in both languages, and non-empty answer lists in both languages. The final row count is reported by the script and must not be assumed in advance.
+
+## Team sharing and data handling
+
+The `data/` directory is git-ignored, so the generated CSV is local and will not appear in GitHub commits. To collaborate on the actual dataset, upload `data/processed/mkqa_vi_it.csv` to the team's shared Google Drive and open it with Google Sheets, subject to the dataset licence and redistribution terms. Keep the raw source and generated data out of Git unless redistribution permission has been confirmed.
+
+The CSV is a bilingual reference dataset, not yet a human-validated benchmark for free-form LLM scoring. Semantic alignment and scoring suitability still require review.
