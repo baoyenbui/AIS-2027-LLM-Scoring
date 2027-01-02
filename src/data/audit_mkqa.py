@@ -1,20 +1,22 @@
-"""Download MKQA and create a Vietnamese-Italian CSV working dataset.
+"""Download MKQA and create a validated Vietnamese-Italian CSV subset.
 
 Run from the repository root:
     python src/data/audit_mkqa.py
 
 The raw source and generated CSV remain local (data/ is git-ignored).
-Answer lists are stored as JSON strings in CSV cells to preserve all answer
-objects, aliases, and metadata without flattening them.
+Answer lists are serialized as JSON arrays in CSV cells so answer objects,
+aliases, and metadata are preserved without flattening.
 """
 from __future__ import annotations
 
 import csv
 import gzip
+import hashlib
 import json
 import sys
 import urllib.request
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,14 @@ LANGUAGES = ("vi", "it")
 CSV_COLUMNS = ("example_id", "query_vi", "query_it", "answers_vi", "answers_it")
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def download_dataset() -> None:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     if RAW_FILE.exists() and RAW_FILE.stat().st_size > 0:
@@ -46,7 +56,9 @@ def download_dataset() -> None:
     print("Downloading official MKQA source...")
     try:
         with urllib.request.urlopen(request, timeout=120) as response:
-            RAW_FILE.write_bytes(response.read())
+            with RAW_FILE.open("wb") as output:
+                while chunk := response.read(1024 * 1024):
+                    output.write(chunk)
     except Exception:
         RAW_FILE.unlink(missing_ok=True)
         raise
@@ -71,14 +83,71 @@ def answer_type_counts(values: Any) -> Counter:
     return counts
 
 
+def validate_csv(expected_rows: int) -> dict[str, Any]:
+    """Read the exported CSV back and validate its schema and JSON cells."""
+    row_count = 0
+    seen_ids: set[str] = set()
+
+    with CSV_FILE.open("r", encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        if tuple(reader.fieldnames or ()) != CSV_COLUMNS:
+            raise RuntimeError(
+                f"CSV schema mismatch. Expected {CSV_COLUMNS}; "
+                f"found {reader.fieldnames}."
+            )
+
+        for row_number, row in enumerate(reader, start=2):
+            row_count += 1
+            example_id = row["example_id"].strip()
+            if not example_id:
+                raise RuntimeError(f"Empty example_id in exported CSV row {row_number}.")
+            if example_id in seen_ids:
+                raise RuntimeError(f"Duplicate example_id in exported CSV: {example_id}")
+            seen_ids.add(example_id)
+
+            for column in ("query_vi", "query_it"):
+                if not nonempty_text(row[column]):
+                    raise RuntimeError(
+                        f"Empty {column} in exported CSV row {row_number}."
+                    )
+
+            for column in ("answers_vi", "answers_it"):
+                try:
+                    parsed = json.loads(row[column])
+                except (TypeError, json.JSONDecodeError) as exc:
+                    raise RuntimeError(
+                        f"Invalid JSON in {column}, CSV row {row_number}."
+                    ) from exc
+                if not isinstance(parsed, list) or not parsed:
+                    raise RuntimeError(
+                        f"{column} must contain a non-empty JSON list "
+                        f"(CSV row {row_number})."
+                    )
+
+    if row_count != expected_rows:
+        raise RuntimeError(
+            f"CSV row-count mismatch: expected {expected_rows}, read back {row_count}."
+        )
+
+    return {
+        "passed": True,
+        "row_count": row_count,
+        "unique_example_ids": len(seen_ids),
+        "columns": list(CSV_COLUMNS),
+        "answer_json_cells_valid": True,
+    }
+
+
 def build_csv() -> dict[str, Any]:
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
 
     stats: Counter = Counter()
     type_counts = {lang: Counter() for lang in LANGUAGES}
-    seen_ids: set[str] = set()
-    duplicate_ids: list[str] = []
+    # Store a canonical record fingerprint to distinguish identical and
+    # conflicting duplicate IDs. The first occurrence remains authoritative.
+    seen_ids: dict[str, str] = {}
+    duplicate_ids: list[dict[str, str]] = []
     source_keys: list[str] | None = None
 
     with gzip.open(RAW_FILE, "rt", encoding="utf-8") as source, CSV_FILE.open(
@@ -89,6 +158,7 @@ def build_csv() -> dict[str, Any]:
 
         for line_number, line in enumerate(source, start=1):
             if not line.strip():
+                stats["blank_lines"] += 1
                 continue
             stats["source_records"] += 1
             try:
@@ -107,12 +177,24 @@ def build_csv() -> dict[str, Any]:
             if not example_id:
                 stats["missing_example_id"] += 1
                 continue
+
+            canonical_record = json.dumps(
+                record, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+            fingerprint = hashlib.sha256(canonical_record.encode("utf-8")).hexdigest()
             if example_id in seen_ids:
-                stats["duplicate_id_records"] += 1
+                if fingerprint == seen_ids[example_id]:
+                    stats["identical_duplicate_id_records"] += 1
+                    duplicate_kind = "identical"
+                else:
+                    stats["conflicting_duplicate_id_records"] += 1
+                    duplicate_kind = "conflicting"
                 if len(duplicate_ids) < 20:
-                    duplicate_ids.append(example_id)
+                    duplicate_ids.append(
+                        {"example_id": example_id, "duplicate_kind": duplicate_kind}
+                    )
                 continue
-            seen_ids.add(example_id)
+            seen_ids[example_id] = fingerprint
 
             queries = record.get("queries")
             answers = record.get("answers")
@@ -147,9 +229,16 @@ def build_csv() -> dict[str, Any]:
             type_counts["vi"].update(answer_type_counts(answers_vi))
             type_counts["it"].update(answer_type_counts(answers_it))
 
+    # Reading the gzip stream above also checks its compressed-stream integrity.
+    csv_validation = validate_csv(stats["retained_bilingual_records"])
+    source_sha256 = sha256_file(RAW_FILE)
+
     report = {
         "dataset": "MKQA Vietnamese-Italian working subset",
         "source_url": DATA_URL,
+        "source_file": str(RAW_FILE.relative_to(ROOT)),
+        "source_sha256": source_sha256,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "languages_kept": list(LANGUAGES),
         "csv_columns": list(CSV_COLUMNS),
         "source_record_keys": source_keys or [],
@@ -158,13 +247,20 @@ def build_csv() -> dict[str, Any]:
         "answer_type_counts": {
             lang: dict(counts) for lang, counts in type_counts.items()
         },
+        "csv_validation": csv_validation,
         "output_csv": str(CSV_FILE.relative_to(ROOT)),
         "csv_encoding": "UTF-8 with BOM (utf-8-sig), for spreadsheet compatibility",
         "answer_cell_format": "JSON arrays serialized as strings; parse with json.loads",
         "filtering_note": (
             "Only records with a unique example_id, non-empty Vietnamese and "
             "Italian questions, and non-empty answer lists in both languages "
-            "are retained. Answer-type mismatches are not removed."
+            "are retained. Answer-type mismatches are not removed. Empty answer "
+            "lists remain excluded; explicit unanswerable answer objects remain."
+        ),
+        "duplicate_policy": (
+            "The first record for each example_id is retained. Later duplicate "
+            "IDs are counted separately as identical or conflicting by comparing "
+            "canonical JSON fingerprints."
         ),
     }
     REPORT_FILE.write_text(
@@ -188,7 +284,11 @@ def main() -> int:
     print("\nDATASET SUMMARY")
     for key, value in report["record_counts"].items():
         print(f"{key.replace('_', ' ').title():38} {value:,}")
-    print(f"\nCSV:    {CSV_FILE}")
+    print("\nCSV VALIDATION")
+    for key, value in report["csv_validation"].items():
+        print(f"{key.replace('_', ' ').title():38} {value}")
+    print(f"\nSource SHA-256: {report['source_sha256']}")
+    print(f"CSV:    {CSV_FILE}")
     print(f"Report: {REPORT_FILE}")
     print("\nAnswer-type differences are retained for team review.")
     return 0
