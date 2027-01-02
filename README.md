@@ -1,83 +1,74 @@
-# AIS 2027 – LLM Scoring
+# AIS 2027 | LLM Answer Evaluation
 
-Research codebase for **Paper A: Cross-Lingual Consistency in LLM-Based Answer Evaluation**.
+Research repository for Paper A, currently investigating cross-lingual consistency in LLM-based answer evaluation using Vietnamese and Italian.
 
-## Research focus
+## Current dataset
 
-This project investigates whether LLMs evaluate semantically equivalent answers consistently across Vietnamese and Italian.
+The project uses **MKQA** as its candidate source. The Vietnamese–Italian working subset is aligned by the original `example_id`.
 
-### Research questions (working version)
+- Source: [Apple MKQA](https://github.com/apple-aiml-research/ml-mkqa)
+- Dataset card: [Hugging Face](https://huggingface.co/datasets/apple/mkqa)
+- Languages: Vietnamese (`vi`) and Italian (`it`)
+- Data files are generated locally and are not committed to this repository.
 
-1. Do LLMs assign consistent scores to semantically equivalent answers in Vietnamese and Italian?
-2. How does the language of a question and answer affect LLM-based evaluation?
-3. Which linguistic and answer-related factors contribute to cross-lingual scoring disagreements?
+The dataset is not considered research-ready until semantic alignment and reference-answer suitability have been manually reviewed.
 
-The experimental design must distinguish language-related effects from differences in questions, answers, models, and reference annotations. Score differences alone will not be treated as evidence of language bias.
-
-## Candidate dataset
-
-**MKQA** is the current candidate source. The planned working dataset is a Vietnamese–Italian bilingual subset aligned by the original question identifier.
-
-- Original benchmark: [MKQA](https://github.com/apple-aiml-research/ml-mkqa)
-- Dataset card: [MKQA on Hugging Face](https://huggingface.co/datasets/apple/mkqa)
-- Planned languages: Vietnamese (`vi`) and Italian (`it`)
-- Planned unit: one bilingual pair per original question ID
-- Dataset choice and final usable sample size remain subject to a data audit.
-
-The project will preserve source identifiers and reference-answer fields. The team must validate language coverage, alignment, missing values, answer availability, translation quality, and licensing before treating the subset as research-ready.
-
-## Repository structure
-
-```text
-data/                 Dataset documentation; source data is not tracked
-src/data/             Data loading, validation, and preprocessing
-src/scoring/          Scoring methods and model interfaces
-src/evaluation/       Metrics and statistical analysis
-src/utils/            Shared utilities
-notebooks/            Exploratory analysis
-experiments/configs/  Experiment configurations
-results/tables/       Generated result tables
-results/figures/      Generated figures
-tests/                Pipeline and component tests
-```
-
-## Setup
+## Quick start
 
 Use Python 3.10 or later.
 
-```bash
+```powershell
 python -m venv .venv
-```
-
-Activate the environment:
-
-- macOS/Linux: `source .venv/bin/activate`
-- Windows PowerShell: `.venv\Scripts\Activate.ps1`
-
-Install dependencies:
-
-```bash
+.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-## Data policy
+Run the data pipeline from the repository root, in this order:
 
-Do not commit raw datasets, credentials, API keys, or restricted material. Check the dataset licence and redistribution terms before sharing source data or derived files. Keep raw, interim, and processed data locally; commit code, documentation, and non-sensitive metadata only.
+```powershell
+python src/data/audit_mkqa.py
+python src/data/clean_mkqa_vi_it.py
+python src/data/semantic_audit_mkqa.py
+```
 
-## Experiments
+## Data pipeline
 
-Experiment-specific configurations belong in `experiments/configs/`. Keep model names, prompts, scoring rubrics, random seeds, and evaluation settings explicit so results can be reproduced.
+| Step | Script | Purpose | Main output |
+|---|---|---|---|
+| 1. Prepare | `audit_mkqa.py` | Download the official source and extract VI–IT question and answer fields | `data/processed/mkqa_vi_it.csv` |
+| 2. Clean | `clean_mkqa_vi_it.py` | Apply conservative structural and answer-type rules; preserve all answer objects | `data/processed/mkqa_vi_it_clean.csv` |
+| 3. Screen | `semantic_audit_mkqa.py` | Generate a heuristic queue for manual semantic review; does not remove records | `results/tables/mkqa_vi_it_semantic_review.csv` |
 
-Store generated tables and figures under `results/`. Avoid committing large intermediate outputs; document how to regenerate them instead.
+The cleaning step also writes an exclusion log and a JSON audit report under `results/tables/`. The semantic screening step writes a JSON summary alongside its review CSV.
 
-## Collaboration
+**Important:** structural cleaning and heuristic screening do not establish translation equivalence or factual correctness. Human review is still required before the dataset is frozen for experiments.
 
-- Use focused branches for substantial changes; avoid committing experimental work directly to `main`.
-- Write clear commit messages describing the change.
-- Review changes affecting data processing, scoring, or evaluation before merging.
-- Record important experiment settings and decisions alongside the corresponding results.
+See [data/README.md](data/README.md) for the dataset schema, cleaning rules, and generated files.
+
+## Repository structure
+
+```text
+data/
+  README.md                 Dataset source, schema, and handling notes
+src/
+  data/
+    audit_mkqa.py           Source download and bilingual extraction
+    clean_mkqa_vi_it.py     Structural cleaning
+    semantic_audit_mkqa.py  Heuristic manual-review screening
+results/
+  tables/                   Generated audit reports and review queues
+  figures/                  Generated figures
+```
+
+## Data and reproducibility policy
+
+- Do not commit raw datasets, generated datasets, credentials, API keys, or restricted material.
+- Check source licensing and redistribution terms before sharing data.
+- Preserve source identifiers and complete reference-answer objects.
+- Keep preprocessing rules deterministic and documented.
+- Record model IDs, prompts, settings, and random seeds for future experiments.
 
 ## Current status
 
-The MKQA Vietnamese–Italian subset is a **candidate**, not yet a finalized dataset. The data audit, scoring rubric, reference-standard design, and experimental protocol must be validated before the main experiments.
+The bilingual source subset has been prepared locally. The next milestone is to generate the structurally clean subset, inspect the audit outputs, and complete manual semantic review. No model-scoring experiment should be treated as final before the dataset and reference standard are validated.
