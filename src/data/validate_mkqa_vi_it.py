@@ -1,196 +1,196 @@
-"""Conservative, terminal-only quality gate for the Vietnamese-Italian MKQA input.
+"""Clean only high-confidence text-integrity defects from the VI-IT MKQA CSV.
 
 Run from the repository root:
     python src/data/validate_mkqa_vi_it.py
 
-Reads data/processed/mkqa_vi_it_clean.csv.
-Does not edit the CSV, call an LLM, or create any files.
+The existing CSV is cleaned IN PLACE. Its filename and six-column schema remain
+unchanged. No second CSV, backup, report, or other persistent file is created.
 
-This is a high-precision text-integrity screen, not semantic translation
-validation. A bilingual reviewer must decide whether a flagged item is usable.
+Only clear surface corruption is removed. Semantic translation/scope concerns
+cannot be safely decided by regex and are retained for bilingual review.
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
+import tempfile
 import unicodedata
-from collections import defaultdict
+from collections import Counter
 from pathlib import Path
 
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
-INPUT_FILE = ROOT / "data" / "processed" / "mkqa_vi_it_clean.csv"
+CSV_FILE = ROOT / "data" / "processed" / "mkqa_vi_it_clean.csv"
 EXPECTED_COLUMNS = [
     "example_id", "query_vi", "query_it",
     "answer_vi", "answer_it", "answer_type",
 ]
-MAX_EXAMPLES_PER_CATEGORY = 8
-SAMPLE_PER_TYPE = 2
 
-# Only high-confidence surface anomalies are flagged. Generic words such as
-# "none", "todo", "il", and "chi" are intentionally excluded: they occur in
-# legitimate titles and ordinary language.
-TEXT_INTEGRITY_PATTERNS = {
-    "replacement_character": re.compile(r"\uFFFD"),
-    "html_entity": re.compile(r"&(?:amp|quot|apos|lt|gt|nbsp);", re.I),
-    "translation_or_template_note": re.compile(
-        r"\b(?:translation missing|untranslated|not translated|"
-        r"translation unavailable|insert translation|TBD)\b", re.I
-    ),
-    "editorial_meta_text": re.compile(
-        r"\b(?:remains unchanged|left unchanged|translation is unchanged)\b", re.I
-    ),
-    "obvious_vietnamese_unit_corruption": re.compile(
-        r"ti[eê]ng\s+đ[oồ]ng\s+h[oồ]", re.I
-    ),
-}
-
-# A deliberately narrow list of obvious malformed query strings. These are
-# candidates for review, not automatic exclusions.
+# Explicit high-confidence corruption patterns only.
+PLACEHOLDER = re.compile(
+    r"\b(?:translation missing|untranslated|not translated|"
+    r"translation unavailable|insert translation|TBD)\b", re.I
+)
+EDITORIAL_TAIL = re.compile(
+    r"(?:\s*[,;:—-]?\s*)\b(?:remains unchanged|left unchanged|"
+    r"translation is unchanged)\b\s*[.!?]*$", re.I
+)
+HTML_ENTITY = re.compile(r"&(?:amp|quot|apos|lt|gt|nbsp);", re.I)
 KNOWN_GIBBERISH = {
-    "aasdfasd",
-    "asdf",
-    "asdfasdf",
-    "qwerty",
-    "lorem ipsum",
+    "aasdfasd", "asdf", "asdfasdf", "qwerty", "lorem ipsum",
 }
+CORRUPTED_VI_UNIT = re.compile(r"ti[eê]ng\s+đ[oồ]ng\s+h[oồ]", re.I)
 
 
-def norm(value: object) -> str:
-    text = unicodedata.normalize("NFKC", str(value)).casefold()
-    return re.sub(r"\s+", " ", text).strip()
+def normalize(value: object) -> str:
+    value = unicodedata.normalize("NFKC", str(value)).casefold()
+    return re.sub(r"\s+", " ", value).strip()
 
 
-def add(flags: dict[str, list[int]], label: str, idx: int) -> None:
-    flags[label].append(idx)
+def reasons_for_row(row: pd.Series) -> list[str]:
+    reasons: list[str] = []
+    fields = {
+        "query_vi": str(row["query_vi"]),
+        "query_it": str(row["query_it"]),
+        "answer_vi": str(row["answer_vi"]),
+        "answer_it": str(row["answer_it"]),
+    }
+
+    for field, value in fields.items():
+        if not value.strip():
+            reasons.append(f"empty_{field}")
+        if "\uFFFD" in value:
+            reasons.append(f"replacement_character_{field}")
+        if HTML_ENTITY.search(value):
+            reasons.append(f"html_entity_{field}")
+        if PLACEHOLDER.search(value):
+            reasons.append(f"translation_placeholder_{field}")
+
+    for field in ("query_vi", "query_it"):
+        if normalize(fields[field]) in KNOWN_GIBBERISH:
+            reasons.append(f"obvious_gibberish_{field}")
+
+    for field in ("answer_vi", "answer_it"):
+        if CORRUPTED_VI_UNIT.search(fields[field]):
+            reasons.append(f"corrupted_vietnamese_unit_{field}")
+        if EDITORIAL_TAIL.search(fields[field]):
+            reasons.append(f"editorial_note_appended_{field}")
+
+    return reasons
 
 
-def inspect(df: pd.DataFrame) -> dict[str, list[int]]:
-    flags: dict[str, list[int]] = defaultdict(list)
-
-    for idx, row in df.iterrows():
-        fields = {
-            "query_vi": row["query_vi"],
-            "query_it": row["query_it"],
-            "answer_vi": row["answer_vi"],
-            "answer_it": row["answer_it"],
-        }
-
-        for field, raw_value in fields.items():
-            value = str(raw_value)
-            cleaned = norm(value)
-
-            for label, pattern in TEXT_INTEGRITY_PATTERNS.items():
-                if pattern.search(value):
-                    add(flags, f"{label}:{field}", idx)
-
-            if field.startswith("query_"):
-                if cleaned in KNOWN_GIBBERISH:
-                    add(flags, f"malformed_query:{field}", idx)
-                # Catch near-empty questions without treating short factual
-                # answers (e.g. "Rome", "yes", "1875") as malformed.
-                tokens = re.findall(r"[\wÀ-ỹ]+", cleaned, flags=re.UNICODE)
-                if len(tokens) < 2:
-                    add(flags, f"very_short_query:{field}", idx)
-
-        # Large length imbalance is only a weak review cue. It is kept
-        # separate from text-integrity anomalies and never means exclusion.
-        vi_words = re.findall(r"\w+", str(row["query_vi"]), flags=re.UNICODE)
-        it_words = re.findall(r"\w+", str(row["query_it"]), flags=re.UNICODE)
-        if min(len(vi_words), len(it_words)) > 0:
-            ratio = max(len(vi_words), len(it_words)) / min(len(vi_words), len(it_words))
-            if ratio >= 3.0 and abs(len(vi_words) - len(it_words)) >= 8:
-                add(flags, "query_length_imbalance_review_only", idx)
-
-    return dict(flags)
-
-
-def show_record(row: pd.Series) -> None:
-    print(f"ID: {row['example_id']} | TYPE: {row['answer_type']}")
-    print(f"  VI Q: {row['query_vi']}")
-    print(f"  IT Q: {row['query_it']}")
-    print(f"  VI A: {row['answer_vi']}")
-    print(f"  IT A: {row['answer_it']}")
+def atomic_write_csv(df: pd.DataFrame, path: Path) -> None:
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            suffix=".tmp",
+            prefix=".mkqa_clean_",
+            dir=path.parent,
+            delete=False,
+        ) as temp_file:
+            temp_path = Path(temp_file.name)
+            df.to_csv(temp_file, index=False)
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink()
 
 
 def main() -> int:
-    if not INPUT_FILE.exists():
-        print(f"ERROR: Dataset not found: {INPUT_FILE}", file=sys.stderr)
+    if not CSV_FILE.exists():
+        print(f"ERROR: CSV not found: {CSV_FILE}", file=sys.stderr)
         print("Run python src/data/prepare_mkqa_vi_it.py first.", file=sys.stderr)
         return 1
 
-    df = pd.read_csv(INPUT_FILE, dtype=str, keep_default_na=False)
+    df = pd.read_csv(CSV_FILE, dtype=str, keep_default_na=False)
     if list(df.columns) != EXPECTED_COLUMNS:
-        print("ERROR: CSV schema does not match the expected six-column input.", file=sys.stderr)
+        print("ERROR: Unexpected CSV schema. No changes made.", file=sys.stderr)
         print(f"Expected: {EXPECTED_COLUMNS}", file=sys.stderr)
         print(f"Found:    {list(df.columns)}", file=sys.stderr)
         return 1
-    if df.empty:
-        print("ERROR: Dataset is empty.", file=sys.stderr)
+
+    before = len(df)
+    reasons_by_index: dict[int, list[str]] = {}
+    for idx, row in df.iterrows():
+        reasons = reasons_for_row(row)
+        if reasons:
+            reasons_by_index[idx] = reasons
+
+    # Duplicate IDs are structural duplicates: keep the first occurrence.
+    duplicate_mask = df["example_id"].duplicated(keep="first")
+    for idx in df.index[duplicate_mask]:
+        reasons_by_index.setdefault(idx, []).append("duplicate_example_id")
+
+    remove_indices = sorted(reasons_by_index)
+    cleaned = df.drop(index=remove_indices).reset_index(drop=True)
+
+    if cleaned.empty:
+        print("ERROR: Cleaning would remove every row. No changes made.", file=sys.stderr)
         return 1
 
-    print("=" * 76)
-    print("MKQA VI-IT | FINAL INPUT QUALITY SCREEN")
-    print("=" * 76)
-    print(f"Records: {len(df):,}")
-    print(f"Columns: {len(df.columns)} (schema verified)")
-    print(f"Unique IDs: {df['example_id'].nunique():,}")
-    print(f"Duplicate IDs: {df['example_id'].duplicated().sum():,}")
-    print("\nANSWER-TYPE DISTRIBUTION")
-    for kind, count in df["answer_type"].value_counts().sort_index().items():
-        print(f"{kind:<22} {count:>6,} ({count / len(df):6.2%})")
+    # Do not silently change the source file if the screen unexpectedly
+    # removes a large share of the dataset.
+    removal_rate = len(remove_indices) / before if before else 0
+    if removal_rate > 0.10:
+        print(
+            f"STOP: proposed removal rate {removal_rate:.2%} exceeds 10%. "
+            "No changes made; inspect the rules first.",
+            file=sys.stderr,
+        )
+        return 1
 
-    flags = inspect(df)
-    flagged_indices = sorted({idx for indices in flags.values() for idx in indices})
-    integrity_labels = [name for name in flags if not name.startswith("query_length_imbalance")]
-    integrity_indices = sorted({idx for name in integrity_labels for idx in flags[name]})
-    weak_indices = sorted(set(flags.get("query_length_imbalance_review_only", [])))
+    atomic_write_csv(cleaned, CSV_FILE)
 
-    print("\nQUALITY SCREEN")
-    print(f"Records with any surface-level signal: {len(flagged_indices):,} ({len(flagged_indices) / len(df):.2%})")
-    print(f"Records with text-integrity signals:   {len(integrity_indices):,} ({len(integrity_indices) / len(df):.2%})")
-    print(f"Records with length-imbalance cue only: {len(set(weak_indices) - set(integrity_indices)):,}")
-    print("Counts overlap. Signals are not confirmed translation errors.")
-    if flags:
-        for label, indices in sorted(flags.items(), key=lambda item: (-len(item[1]), item[0])):
-            print(f"  {label:<48} {len(indices):>5,}")
+    reason_counts = Counter(
+        reason for reasons in reasons_by_index.values() for reason in reasons
+    )
+    print("=" * 72)
+    print("MKQA VI-IT | IN-PLACE CLEANING RESULT")
+    print("=" * 72)
+    print(f"Input records:       {before:,}")
+    print(f"Removed records:     {len(remove_indices):,}")
+    print(f"Retained records:    {len(cleaned):,}")
+    print(f"Retention rate:      {len(cleaned) / before:.2%}")
+    print("\nREMOVAL REASONS")
+    if reason_counts:
+        for reason, count in reason_counts.most_common():
+            print(f"{reason:<42} {count:>6,}")
     else:
-        print("  No configured surface-level signals detected.")
+        print("No high-confidence text-integrity defects detected.")
 
-    print("\nRECORDS REQUIRING HUMAN REVIEW")
-    if not flagged_indices:
-        print("No records flagged by this conservative screen.")
-    else:
-        shown = set()
-        for label, indices in sorted(flags.items(), key=lambda item: (-len(item[1]), item[0])):
-            remaining = [idx for idx in indices if idx not in shown]
-            if not remaining:
-                continue
-            print(f"\n[{label}]")
-            for idx in remaining[:MAX_EXAMPLES_PER_CATEGORY]:
-                show_record(df.loc[idx])
-                shown.add(idx)
+    if remove_indices:
+        print("\nREMOVED RECORDS")
+        for idx in remove_indices:
+            row = df.loc[idx]
+            print(
+                f"ID={row['example_id']} | "
+                f"REASON={'; '.join(reasons_by_index[idx])}"
+            )
 
-    print("\nSMALL STRATIFIED SPOT-CHECK (2 records per answer type)")
-    for _, row in (
-        df.groupby("answer_type", group_keys=False)
-          .sample(n=min(SAMPLE_PER_TYPE, int(df["answer_type"].value_counts().min())),
-                  random_state=2027)
-          .sort_values(["answer_type", "example_id"])
-          .iterrows()
-    ):
-        print()
-        show_record(row)
+    print("\nRETAINED ANSWER-TYPE DISTRIBUTION")
+    for answer_type, count in cleaned["answer_type"].value_counts().sort_index().items():
+        print(f"{answer_type:<22} {count:>6,} ({count / len(cleaned):6.2%})")
 
-    print("\nINPUT DECISION")
-    print("KEEP AS SOURCE POOL: YES.")
-    print("APPROVE ALL ROWS AS FINAL EXPERIMENTAL INPUT: NOT YET.")
-    print("Reason: automated checks cannot establish VI-IT semantic equivalence.")
-    print("Before benchmark construction, bilingual reviewers must verify the")
-    print("question meaning, answer meaning, answer scope, and answer-type fit.")
-    print("Do not delete records based on alias-count differences or these flags.")
-    print("This script does not modify the CSV or create additional files.")
+    print("\nPOST-CLEAN STRUCTURAL CHECKS")
+    print(f"Unique IDs:          {cleaned['example_id'].nunique():,}")
+    print(f"Duplicate IDs:       {cleaned['example_id'].duplicated().sum():,}")
+    print(f"Empty VI questions:  {(cleaned['query_vi'].str.strip() == '').sum():,}")
+    print(f"Empty IT questions:  {(cleaned['query_it'].str.strip() == '').sum():,}")
+    print(f"Empty VI answers:    {(cleaned['answer_vi'].str.strip() == '').sum():,}")
+    print(f"Empty IT answers:    {(cleaned['answer_it'].str.strip() == '').sum():,}")
+
+    print("\nDECISION")
+    print("Surface cleaning: DONE.")
+    print("Semantic bilingual validation: NOT established by this script.")
+    print("Potential scope/translation mismatches are retained, not guessed away.")
+    print("CSV updated in place; no second dataset or report file was created.")
     return 0
 
 
