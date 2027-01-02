@@ -2,7 +2,7 @@
 
 ## Current candidate: MKQA
 
-The current candidate source is [MKQA](https://github.com/apple/mlqa), a multilingual question-answering benchmark. The intended working subset contains the Vietnamese (`vi`) and Italian (`it`) versions of the same original questions.
+The current candidate source is [MKQA](https://github.com/apple-aiml-research/ml-mkqa), a multilingual question-answering benchmark. The intended working subset contains the Vietnamese (`vi`) and Italian (`it`) versions of the same original questions.
 
 Dataset card: [MKQA on Hugging Face](https://huggingface.co/datasets/apple/mkqa).
 
