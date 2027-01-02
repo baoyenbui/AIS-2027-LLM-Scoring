@@ -8,7 +8,7 @@ Output:
 
 The official compressed source is downloaded to a temporary file and deleted
 after processing. No intermediate CSV, audit JSON, or exclusion file is created.
-The original answer objects are preserved for every retained record.
+Accepted answer texts and aliases are flattened into readable text cells.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ SOURCE_URL = (
 )
 LANGUAGES = ("vi", "it")
 OUTPUT_COLUMNS = (
-    "example_id", "query_vi", "query_it", "answers_vi", "answers_it", "answer_type"
+    "example_id", "query_vi", "query_it", "answer_vi", "answer_it", "answer_type"
 )
 SUPPORTED_TYPES = {
     "binary", "date", "entity", "number", "number_with_unit", "short_phrase"
@@ -68,11 +68,35 @@ def answer_types(items: list[dict[str, Any]]) -> set[str]:
 
 
 def has_readable_value(item: dict[str, Any]) -> bool:
-    return any(
-        value is not None and str(value).strip()
-        for key in ("text", "value", "date", "number")
-        if (value := item.get(key)) is not None
+    primary = item.get("text")
+    aliases = item.get("aliases", [])
+    return (
+        isinstance(primary, str) and bool(primary.strip())
+    ) or (
+        isinstance(aliases, list)
+        and any(isinstance(alias, str) and alias.strip() for alias in aliases)
     )
+
+
+def format_answers(items: list[dict[str, Any]]) -> str:
+    """Flatten accepted answer texts and aliases into one readable CSV cell."""
+    values: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        candidates = [item.get("text")]
+        aliases = item.get("aliases", [])
+        if isinstance(aliases, list):
+            candidates.extend(aliases)
+        for candidate in candidates:
+            if isinstance(candidate, str):
+                value = " ".join(candidate.split())
+                key = value.casefold()
+                if value and key not in seen:
+                    seen.add(key)
+                    values.append(value)
+    if not values:
+        raise ValueError("An answer object has no readable text or aliases.")
+    return " / ".join(values)
 
 
 def entity_ids(items: list[dict[str, Any]]) -> set[str]:
@@ -145,12 +169,10 @@ def validate_output(expected_rows: int) -> None:
             seen.add(eid)
             if not row["query_vi"].strip() or not row["query_it"].strip():
                 raise RuntimeError(f"Empty bilingual question in output: {eid}")
-            vi = json.loads(row["answers_vi"])
-            it = json.loads(row["answers_it"])
-            if answer_types(vi) != {row["answer_type"]}:
-                raise RuntimeError(f"Vietnamese answer-type check failed: {eid}")
-            if answer_types(it) != {row["answer_type"]}:
-                raise RuntimeError(f"Italian answer-type check failed: {eid}")
+            if not row["answer_vi"].strip() or not row["answer_it"].strip():
+                raise RuntimeError(f"Empty readable answer in output: {eid}")
+            if not row["answer_type"].strip():
+                raise RuntimeError(f"Missing answer type in output: {eid}")
     if count != expected_rows:
         raise RuntimeError(f"Output row count mismatch: {count} != {expected_rows}")
 
@@ -204,8 +226,8 @@ def main() -> int:
                         "example_id": eid,
                         "query_vi": record["queries"]["vi"].strip(),
                         "query_it": record["queries"]["it"].strip(),
-                        "answers_vi": json.dumps(vi, ensure_ascii=False),
-                        "answers_it": json.dumps(it, ensure_ascii=False),
+                        "answer_vi": format_answers(vi),
+                        "answer_it": format_answers(it),
                         "answer_type": kind,
                     })
                     retained += 1
@@ -237,7 +259,7 @@ def main() -> int:
     print("CSV read-back:        PASSED")
     print("Unique IDs:           PASSED")
     print("Bilingual questions:  PASSED")
-    print("Answer JSON/type:     PASSED")
+    print("Readable answer text: PASSED")
     print(f"Source SHA-256:       {source_hash}")
     print(f"Output: {OUTPUT_FILE.relative_to(ROOT)}")
     print("\nNote: structural filtering is not human semantic validation.")
