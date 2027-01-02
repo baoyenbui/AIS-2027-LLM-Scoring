@@ -38,11 +38,11 @@ The CSV contains:
 | `example_id` | Original MKQA question identifier |
 | `query_vi` | Vietnamese question |
 | `query_it` | Italian question |
-| `answers_vi` | Complete Vietnamese answer objects serialized as JSON |
-| `answers_it` | Complete Italian answer objects serialized as JSON |
+| `answer_vi` | Readable Vietnamese answer text, including accepted aliases |
+| `answer_it` | Readable Italian answer text, including accepted aliases |
 | `answer_type` | Shared answer type retained for the bilingual pair |
 
-The script prints the record counts, retained answer-type distribution, exclusion reasons, source SHA-256, and validation status directly in the terminal. It does not create intermediate CSVs, separate audit files, or exclusion logs.
+The script prints the record counts, retained answer-type distribution, exclusion reasons, source SHA-256, and validation status directly in the terminal. It does not create intermediate CSVs, separate audit files, or exclusion logs. Each answer cell contains the primary answer text followed by accepted aliases, separated by ` / `, with duplicate strings removed.
 
 ## Cleaning policy
 
@@ -75,6 +75,6 @@ requirements.txt
 
 - Do not commit raw or generated datasets, credentials, or API keys.
 - Check source licensing and redistribution terms before sharing data.
-- Preserve source IDs and complete answer objects.
+- Preserve source IDs and all readable accepted answer texts and aliases in the clean CSV.
 - Keep data preparation deterministic and document any future changes to filtering rules.
 - Record model IDs, prompts, settings, and random seeds for experiments.
