@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-INPUT_FILE = ROOT / "data" / "processed" / "mkqa_vi_it.csv"
+INPUT_FILE = ROOT / "data" / "processed" / "mkqa_vi_it_clean.csv"
 OUTPUT_CSV = ROOT / "results" / "tables" / "mkqa_vi_it_semantic_review.csv"
 OUTPUT_JSON = ROOT / "results" / "tables" / "mkqa_vi_it_semantic_audit.json"
 
@@ -81,7 +81,7 @@ def answer_fields(items: list[Any]) -> dict[str, Any]:
 def main() -> None:
     if not INPUT_FILE.exists():
         raise FileNotFoundError(
-            f"Missing {INPUT_FILE}. Run python src/data/audit_mkqa.py first."
+            f"Missing {INPUT_FILE}. Run audit_mkqa.py and clean_mkqa_vi_it.py first."
         )
 
     review_rows: list[dict[str, Any]] = []
@@ -173,7 +173,8 @@ def main() -> None:
         writer.writerows(review_rows)
 
     summary = {
-        "input_file": str(INPUT_FILE),
+        "input_file": str(INPUT_FILE.relative_to(ROOT)),
+        "scope": "structurally clean subset; heuristic flags only",
         "total_records": total,
         "records_flagged_for_manual_review": len(review_rows),
         "high_priority_records": sum(r["priority"] == "high" for r in review_rows),
