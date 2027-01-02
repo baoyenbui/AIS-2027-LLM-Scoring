@@ -18,7 +18,7 @@ The experimental design must distinguish language-related effects from differenc
 
 **MKQA** is the current candidate source. The planned working dataset is a Vietnamese–Italian bilingual subset aligned by the original question identifier.
 
-- Original benchmark: [MKQA](https://github.com/apple/mlqa)
+- Original benchmark: [MKQA](https://github.com/apple-aiml-research/ml-mkqa)
 - Dataset card: [MKQA on Hugging Face](https://huggingface.co/datasets/apple/mkqa)
 - Planned languages: Vietnamese (`vi`) and Italian (`it`)
 - Planned unit: one bilingual pair per original question ID
