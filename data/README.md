@@ -1,23 +1,29 @@
 # Dataset documentation
 
-## Current candidate: MKQA Vietnamese-Italian subset
+## Source
 
-Source: [Apple MKQA repository](https://github.com/apple-aiml-research/ml-mkqa)  
-Dataset card: [MKQA on Hugging Face](https://huggingface.co/datasets/apple/mkqa)
+- Dataset: [MKQA](https://github.com/apple-aiml-research/ml-mkqa)
+- Dataset card: [Hugging Face](https://huggingface.co/datasets/apple/mkqa)
+- Selected languages: Vietnamese (`vi`) and Italian (`it`)
+- Alignment key: original `example_id`
 
-The preparation script extracts the Vietnamese (`vi`) and Italian (`it`) question and answer fields and writes one CSV row per original `example_id`.
+The source dataset contains multiple answer objects and language-specific metadata. The pipeline preserves complete answer lists as JSON strings in CSV cells.
 
-## Generate the team working CSV
+## Preparation and cleaning
 
-From the repository root:
+Run all commands from the repository root, in order:
 
-```bash
+```powershell
 python src/data/audit_mkqa.py
+python src/data/clean_mkqa_vi_it.py
+python src/data/semantic_audit_mkqa.py
 ```
 
-Main output:
+### 1. Bilingual extraction
 
-`data/processed/mkqa_vi_it.csv`
+Script: `src/data/audit_mkqa.py`
+
+Output: `data/processed/mkqa_vi_it.csv`
 
 Columns:
 
@@ -26,27 +32,54 @@ Columns:
 | `example_id` | Original MKQA question identifier |
 | `query_vi` | Vietnamese question |
 | `query_it` | Italian question |
-| `answers_vi` | Vietnamese reference-answer list, serialized as a JSON string |
-| `answers_it` | Italian reference-answer list, serialized as a JSON string |
+| `answers_vi` | Complete Vietnamese reference-answer list, serialized as JSON |
+| `answers_it` | Complete Italian reference-answer list, serialized as JSON |
 
-The answer columns preserve the complete original answer objects, including aliases and metadata. In Python, load them with `json.loads(cell)`.
+The CSV is encoded as UTF-8 with BOM (`utf-8-sig`) for spreadsheet compatibility. Load answer cells with `json.loads()`.
 
-The CSV is written as UTF-8 with BOM (`utf-8-sig`) for spreadsheet compatibility.
+### 2. Structural cleaning
 
-## Validation
+Script: `src/data/clean_mkqa_vi_it.py`
 
-Run:
+Main output: `data/processed/mkqa_vi_it_clean.csv`
 
-```bash
-python src/data/compare_mkqa_languages.py
-```
+The script retains records that meet all of these conditions:
 
-This writes `results/tables/mkqa_vi_it_comparison.json`. Answer-type mismatches are reported for review but are not automatically removed from the CSV.
+- Non-empty questions in both languages.
+- Valid, non-empty JSON answer lists containing dictionary objects.
+- Exactly one answer type per language, with matching Vietnamese and Italian types.
+- Supported short-answer types: `binary`, `date`, `entity`, `number`, `number_with_unit`, and `short_phrase`.
+- Readable answer values in every answer object.
+- For entity answers, QIDs are present in both languages and at least one QID overlaps.
 
-The preparation script retains records with a unique ID, non-empty questions in both languages, and non-empty answer lists in both languages. The final row count is reported by the script and must not be assumed in advance.
+`long_answer`, `unanswerable`, unsupported types, and structurally inconsistent records are excluded from this short factual-answer subset. All answer objects and aliases in retained records are preserved.
 
-## Team sharing and data handling
+Additional outputs:
 
-The `data/` directory is git-ignored, so the generated CSV is local and will not appear in GitHub commits. To collaborate on the actual dataset, upload `data/processed/mkqa_vi_it.csv` to the team's shared Google Drive and open it with Google Sheets, subject to the dataset licence and redistribution terms. Keep the raw source and generated data out of Git unless redistribution permission has been confirmed.
+- `results/tables/mkqa_vi_it_clean_audit.json`: retention counts, answer-type distribution, exclusion counts, and read-back validation.
+- `results/tables/mkqa_vi_it_excluded.csv`: excluded IDs and reasons.
 
-The CSV is a bilingual reference dataset, not yet a human-validated benchmark for free-form LLM scoring. Semantic alignment and scoring suitability still require review.
+The original bilingual CSV is never overwritten.
+
+### 3. Semantic-risk screening
+
+Script: `src/data/semantic_audit_mkqa.py`
+
+Input: `data/processed/mkqa_vi_it_clean.csv`
+
+Outputs:
+
+- `results/tables/mkqa_vi_it_semantic_review.csv`: records prioritized for manual review.
+- `results/tables/mkqa_vi_it_semantic_audit.json`: screening summary.
+
+This step uses heuristic signals only. It does not determine whether translations are equivalent, whether answers are factually correct, or whether a flagged record must be excluded. It does not modify the clean CSV.
+
+## Interpretation and limitations
+
+A structurally clean record is not automatically a semantically aligned record. Matching answer types and overlapping entity IDs are useful checks, but they do not prove that the questions express the same meaning or that the references are correct.
+
+Before freezing the research dataset, manually review a documented sample of question pairs and reference answers in both languages. Record the review criteria, annotator decisions, disagreements, and exclusion reasons.
+
+## Data handling
+
+The `data/` directory is git-ignored. Keep raw and generated datasets local or in an approved shared storage location. Do not commit the dataset to GitHub unless licensing and redistribution permission have been confirmed.
